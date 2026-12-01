@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { telegramInitData, telegramReady } from "@/lib/worktime/haptic";
 import { browserLoginState, finishBrowserLogin } from "@/lib/worktime/login";
-import { getHome, redeemInvite } from "@/lib/worktime/api";
+import { getHome, requestAccess } from "@/lib/worktime/api";
 import type { HomeReady, HomeState } from "@/lib/worktime/types";
 import { AdminApp } from "@/components/worktime/admin";
 import { EmployeeApp } from "@/components/worktime/employee";
 import { SystemApp } from "@/components/worktime/system";
-import { ActionButton, Banner, BootSkeleton, Field, errText } from "@/components/worktime/ui";
+import { ActionButton, Banner, BootSkeleton, errText } from "@/components/worktime/ui";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -64,7 +64,7 @@ function Workspace() {
   const [state, setState] = useState<HomeState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<"clock" | "admin" | "system">("clock");
-  const [code, setCode] = useState("");
+  const [requestStatus, setRequestStatus] = useState("");
   const [mode, setMode] = useState<"developer" | "admin" | "employee">("developer");
 
   const load = useCallback(async () => {
@@ -101,23 +101,11 @@ function Workspace() {
     return (
       <main className="safe-top mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6">
         <p className="text-xs font-semibold tracking-widest text-muted">WORKTIME</p>
-        <h1 className="mt-4 text-3xl font-semibold">Нужно приглашение</h1>
-        <p className="mt-2 text-muted">Посторонние не регистрируются сами. Введите код от администратора.</p>
-        <Field className="mt-6" value={code} placeholder="Код" onChange={(e) => setCode(e.target.value.toUpperCase())} />
-        {error ? <div className="mt-4"><Banner>{error}</Banner></div> : null}
-        <ActionButton
-          tone="go"
-          className="mt-4"
-          onClick={() => {
-            void redeemInvite({ data: { code } })
-              .then((next) => {
-                setState(next);
-                setError(null);
-              })
-              .catch((reason: unknown) => setError(errText(reason)));
-          }}
-        >
-          Войти в команду
+        <h1 className="mt-4 text-3xl font-semibold">Доступ к WORKTIME</h1>
+        <p className="mt-2 text-muted">{requestStatus === "pending" ? "Заявка отправлена. Ожидайте подтверждения администратора." : requestStatus === "rejected" ? "Заявка отклонена. Обратитесь к администратору." : "Запросите доступ к рабочему пространству."}</p>
+        {error && <Banner>{error}</Banner>}
+        <ActionButton tone="go" className="mt-4" onClick={() => void requestAccess().then((status) => { setRequestStatus(status); return load(); }).catch((reason: unknown) => setError(errText(reason)))}>
+          {requestStatus ? "Проверить статус" : "Запросить доступ"}
         </ActionButton>
       </main>
     );
