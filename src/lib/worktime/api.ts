@@ -1052,3 +1052,54 @@ export async function scan(db: Db): Promise<{ found: number; notified: number }>
   if (rows.length) await logLine(db, "info", `Проверка незакрытых смен: ${rows.length}, уведомлений ${notified}`);
   return { found: rows.length, notified };
 }
+
+export const requestAccess = createServerFn({ method: "POST" })
+  .middleware([worktimeMiddleware])
+  .handler(async ({ context }) => {
+    const db = await loadDb();
+    const identity = context as Identity;
+    const existing = await db`select id from wt_users where telegram_id = ${identity.telegramId}`;
+    if (existing.length) return "approved";
+    const inserted = await db`insert into wt_access_requests (telegram_id, full_name) values (${identity.telegramId}, ${identity.fullName}) on conflict do nothing returning telegram_id`;
+    if (inserted.length) {
+      const admins = await db<{telegram_id:string}>`select telegram_id from wt_users where is_active and (is_admin or role = 'admin') and telegram_id is not null`;
+      const {sendTelegramMessage} = await import("./telegram.server");
+      for (const admin of admins) await sendTelegramMessage(admin.telegram_id, {text: `Новая заявка WORKTIME: ${identity.fullName} (Telegram ID: ${identity.telegramId}). Откройте раздел «Сотрудники».`});
+    }
+    const [row] = await db<{status:string}>`select status from wt_access_requests where telegram_id = ${identity.telegramId}`;
+    return row?.status ?? "pending";
+  });
+
+export const listAccessRequests = createServerFn({method:"GET"})
+  .middleware([worktimeMiddleware])
+  .handler(async ({context}) => {
+    const db = await loadDb();
+    assertAdmin(await requireRow(db, context.userId));
+    return db<{telegram_id:string;full_name:string}>`select telegram_id,full_name from wt_access_requests where status='pending' order by created_at`;
+  });
+
+export const decideAccess = createServerFn({method:"POST"})
+  .middleware([worktimeMiddleware])
+  .validator(parse(z.object({telegramId:z.string().regex(/^\d+$/),decision:z.enum(["employee","admin","reject"])})))
+  .handler(async ({context,data}) => {
+    const db = await loadDb();
+    const actor = await requireRow(db, context.userId);
+    assertAdmin(actor);
+    const approved = data.decision !== "reject";
+    const role = data.decision === "admin" ? "admin" : "employee";
+    const rows = await db<{telegram_id:string}>`
+      with claimed as (
+        update wt_access_requests set status=${approved ? "approved" : "rejected"}, decided_at=now(), decided_by=${actor.id}
+        where telegram_id=${data.telegramId} and status='pending' returning telegram_id,full_name
+      ), added as (
+        insert into wt_users (id,telegram_id,full_name,role,is_admin,is_active)
+        select 'tg:' || telegram_id,telegram_id,full_name,${role},${role === "admin"},true from claimed where ${approved}
+        on conflict do nothing returning id
+      ) select telegram_id from claimed
+    `;
+    if (!rows.length) throw new Error("Заявка уже обработана");
+    await audit(db,actor.id,"access.decision","user",data.telegramId,null,{decision:data.decision},null);
+    const {sendTelegramMessage} = await import("./telegram.server");
+    await sendTelegramMessage(data.telegramId,{text:approved ? "Доступ к WORKTIME одобрен. Откройте приложение." : "Заявка на доступ к WORKTIME отклонена."});
+    return {ok:true};
+  });
