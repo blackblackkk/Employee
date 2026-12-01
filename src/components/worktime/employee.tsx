@@ -195,12 +195,12 @@ export function EmployeeApp({
           <p className="mt-2 text-base text-muted">{formatDay(home.serverNow, home.timezone)}</p>
           <div className="flex flex-1 flex-col items-center justify-center text-center">
             <p className="text-xl">Ваша смена ещё не началась</p>
+            {error ? <div className="mt-4 w-full"><Banner>{error}</Banner></div> : null}
+            <ActionButton tone="go" className="mt-6 w-full" disabled={pending} onClick={() => void begin()}>
+              {pending ? "Начинаем…" : "НАЧАТЬ СМЕНУ"}
+            </ActionButton>
+            <p className="mt-4 text-center text-sm text-muted">После нажатия начнётся учёт рабочего времени.</p>
           </div>
-          {error ? <Banner>{error}</Banner> : null}
-          <ActionButton tone="go" className="mt-6" disabled={pending} onClick={() => void begin()}>
-            {pending ? "Начинаем…" : "НАЧАТЬ СМЕНУ"}
-          </ActionButton>
-          <p className="mt-4 text-center text-sm text-muted">После нажатия начнётся учёт рабочего времени.</p>
           <p className="mt-8 flex items-center justify-center gap-2 text-sm text-muted">
             <span className="h-2.5 w-2.5 rounded-full bg-line" />
             Сейчас не работаете
