@@ -65,6 +65,7 @@ function Workspace() {
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<"clock" | "admin" | "system">("clock");
   const [code, setCode] = useState("");
+  const [mode, setMode] = useState<"developer" | "admin" | "employee">("developer");
 
   const load = useCallback(async () => {
     try {
@@ -124,16 +125,48 @@ function Workspace() {
 
   const ready = state as HomeReady;
   const setReady = (next: HomeReady) => setState(next);
-  if (view === "admin" && ready.canAdmin) {
-    return <AdminApp onClock={() => setView("clock")} onSystem={ready.canDevelop ? () => setView("system") : undefined} />;
-  }
-  if (view === "system" && ready.canDevelop) return <SystemApp onBack={() => setView(ready.canAdmin ? "admin" : "clock")} />;
-  return (
+  const canSwitch = ready.canDevelop;
+  const effectiveMode = canSwitch ? mode : "developer";
+  const canAdmin = ready.canAdmin && effectiveMode !== "employee";
+  const canDevelop = ready.canDevelop && effectiveMode === "developer";
+  const content = view === "admin" && canAdmin ? (
+    <AdminApp onClock={() => setView("clock")} onSystem={canDevelop ? () => setView("system") : undefined} />
+  ) : view === "system" && canDevelop ? (
+    <SystemApp onBack={() => setView(canAdmin ? "admin" : "clock")} />
+  ) : (
     <EmployeeApp
       home={ready}
       onHome={setReady}
-      onAdmin={ready.canAdmin ? () => setView("admin") : undefined}
-      onSystem={ready.canDevelop ? () => setView("system") : undefined}
+      onAdmin={canAdmin ? () => setView("admin") : undefined}
+      onSystem={canDevelop ? () => setView("system") : undefined}
     />
+  );
+  return (
+    <>
+      {canSwitch && (
+        <div className="mx-auto w-full max-w-md px-6 pt-3 pb-2">
+          <p className="mb-2 text-xs font-semibold text-muted">Режим разработчика · интерфейс</p>
+          <div className="flex flex-wrap gap-2">
+            {(["developer", "admin", "employee"] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                disabled={item === "admin" && !ready.canAdmin}
+                aria-pressed={mode === item}
+                className={`rounded-xl border px-3 py-2 text-sm ${mode === item ? "border-accent bg-accent text-accent-ink" : "border-line text-muted"} disabled:opacity-40`}
+                onClick={() => {
+                  setMode(item);
+                  setView(item === "admin" ? "admin" : item === "developer" ? "system" : "clock");
+                }}
+              >
+                {item === "developer" ? "Разработчик" : item === "admin" ? "Администратор" : "Сотрудник"}
+              </button>
+            ))}
+          </div>
+          {!ready.canAdmin && <p className="mt-2 text-xs text-muted">Для режима администратора требуется отдельный доступ.</p>}
+        </div>
+      )}
+      {content}
+    </>
   );
 }
