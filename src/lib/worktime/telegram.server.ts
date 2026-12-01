@@ -139,7 +139,7 @@ type Update = {
   message?: {
     text?: string;
     from?: TelegramUser;
-    chat?: { id: number };
+    chat?: { id: number; type?: string };
   };
 };
 
@@ -162,18 +162,19 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
   const text = message?.text?.trim() ?? "";
   const from = message?.from;
   const chatId = message?.chat?.id;
-  if (!from || !chatId || !text.startsWith("/start")) {
+  if (!from || !chatId || !/^\/start(?:@\w+)?(?:\s|$)/.test(text) || message?.chat?.type !== "private") {
     return Response.json({ ok: true });
   }
   const { getSql } = await import("@/lib/db");
   const sql = await getSql();
   const rows = await sql<{
+    id: string;
     full_name: string;
     role: string;
     is_admin: boolean;
     is_active: boolean;
   }>`
-    select full_name, role, is_admin, is_active
+    select id, full_name, role, is_admin, is_active
     from wt_users
     where telegram_id = ${String(from.id)}
     limit 1
@@ -189,25 +190,20 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
     });
     return Response.json({ ok: true });
   }
-  const buttonText = user?.is_admin
-    ? "ПАНЕЛЬ УПРАВЛЕНИЯ"
-    : user?.role === "developer"
-      ? "WORKTIME CONTROL"
-      : "ОТКРЫТЬ WORKTIME";
-  const greeting = !user ? "Откройте приложение, чтобы войти по приглашению." : user.is_admin
-    ? `${user.full_name}, откройте панель управления.`
-    : user?.role === "developer"
-      ? `${user.full_name}, откройте панель системы.`
-      : `${user.full_name}, откройте смену.`;
-  if (!webappUrl) {
-    await sendTelegramMessage(String(chatId), {
-      text: `WorkTime\n\n${greeting}\nАдрес Mini App ещё не указан в настройках.`,
-    });
-    return Response.json({ ok: true });
-  }
+  const shifts = user ? await sql<{ started_at: string; seconds: number }>`
+    select started_at, greatest(0, floor(extract(epoch from (now() - started_at))))::int as seconds
+    from wt_shifts where user_id = ${user.id} and status = 'active' limit 1
+  ` : [];
+  const shift = shifts[0];
+  const seconds = Number(shift?.seconds ?? 0);
+  const duration = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((part) => String(part).padStart(2, "0")).join(":");
+  const greeting = user
+    ? `WORKTIME\n\n${user.full_name}\n\n${shift ? "🟢 Смена активна" : "⚪ Сейчас не работаете"}\n\nВремя на смене: ${duration}\n\n${shift ? "Откройте смену для завершения и отметки отчёта." : "Ваша смена ещё не началась."}\nСтатус на момент отправки. Для обновления — /start.`
+    : "WORKTIME\n\nДобро пожаловать! Откройте приложение для входа в команду.";
   const error = await sendTelegramMessage(String(chatId), {
-    text: `👋 Добро пожаловать в WORKTIME!\n\nWORKTIME — система учёта рабочего времени нашей команды.\n\nВ приложении вы можете:\n• Начинать и завершать рабочие смены.\n• Отслеживать рабочее время.\n• Отмечать выполнение отчётов.\n\n${greeting}\nЕсли у вас нет доступа, обратитесь к администратору.`,
-    button: { text: buttonText, url: webappUrl },
+    text: greeting,
+    button: { text: !user ? "ВОЙТИ В WORKTIME" : shift ? "ЗАВЕРШИТЬ СМЕНУ" : "НАЧАТЬ СМЕНУ", url: webappUrl },
   });
   if (error) {
     await sql`
