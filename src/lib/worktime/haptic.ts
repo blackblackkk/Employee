@@ -38,3 +38,7 @@ export function haptic(kind: "light" | "success" | "error" | "warning") {
     /* haptic is optional */
   }
 }
+
+export function telegramInitData() {
+  return webApp()?.initData ?? "";
+}

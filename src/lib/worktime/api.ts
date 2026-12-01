@@ -185,32 +185,29 @@ async function activeShift(db: Db, userId: string): Promise<Shift | null> {
   return found[0] ? shiftOf(found[0]) : null;
 }
 
-async function suggestName(db: Db, userId: string): Promise<string> {
-  if (userId === "dev-user") return "Сотрудник";
-  try {
-    const rows = await db<{ name: string }>`select name from "user" where id = ${userId} limit 1`;
-    const raw = rows[0]?.name?.trim();
-    if (raw && raw !== "Dev User") return raw.slice(0, 80);
-  } catch {
-    /* auth table is absent until sign-in is provisioned */
-  }
-  return "Сотрудник";
-}
+type Identity = { userId: string; telegramId: string; fullName: string };
 
-async function ensureUser(db: Db, userId: string): Promise<HomeState> {
+async function ensureUser(db: Db, identity: Identity): Promise<HomeState> {
+  const { userId, telegramId, fullName } = identity;
   const existing = await db<UserRow>`
     select id, telegram_id, full_name, role, is_admin, is_active
     from wt_users where id = ${userId} limit 1
   `;
   if (!existing[0]) {
-    const countRows = await db<{ n: number }>`select count(*)::int as n from wt_users`;
-    if (Number(countRows[0]?.n ?? 0) > 0) return { kind: "needs_invite" };
-    const name = await suggestName(db, userId);
-    await db`
-      insert into wt_users (id, full_name, role, is_admin, is_active)
-      values (${userId}, ${name}, 'developer', true, true)
+    const { env } = await import("@/lib/env.server");
+    if (telegramId !== env("TELEGRAM_BOOTSTRAP_ID")) return { kind: "needs_invite" };
+    const inserted = await db<{ id: string }>`
+      insert into wt_users (id, telegram_id, full_name, role, is_admin, is_active)
+      select ${userId}, ${telegramId}, ${fullName}, 'developer', true, true
+      where not exists (select 1 from wt_users)
+      on conflict do nothing returning id
     `;
-    await audit(db, userId, "bootstrap", "user", userId, null, { role: "developer", isAdmin: true }, null);
+    if (inserted[0]) {
+      await audit(db, userId, "bootstrap", "user", userId, null, { role: "developer", isAdmin: true }, null);
+    } else {
+      const [member] = await db<{ id: string }>`select id from wt_users where id = ${userId}`;
+      if (!member) return { kind: "needs_invite" };
+    }
   }
   const row = (
     await db<UserRow>`
@@ -320,7 +317,7 @@ export const getHome = createServerFn({ method: "GET" })
   .handler(async ({ context }): Promise<HomeState> => {
     const db = await loadDb();
     await settingsOf(db);
-    return ensureUser(db, (context as { userId: string }).userId);
+    return ensureUser(db, context);
   });
 
 const inviteSchema = z.object({
@@ -334,7 +331,7 @@ export const redeemInvite = createServerFn({ method: "POST" })
     const db = await loadDb();
     const userId = (context as { userId: string }).userId;
     const existing = await db<{ id: string }>`select id from wt_users where id = ${userId} limit 1`;
-    if (existing[0]) return ensureUser(db, userId);
+    if (existing[0]) return ensureUser(db, context);
     const code = data.code.trim().toUpperCase();
     const invites = await db<{
       code: string;
@@ -345,20 +342,20 @@ export const redeemInvite = createServerFn({ method: "POST" })
     }>`select code, role, is_admin, full_name, used_by from wt_invites where code = ${code} limit 1`;
     const invite = invites[0];
     if (!invite || invite.used_by) throw new Error("Приглашение недействительно");
-    const name = invite.full_name?.trim() || (await suggestName(db, userId));
+    const name = invite.full_name?.trim() || context.fullName;
     const isAdmin = invite.role === "admin" ? true : invite.role === "developer" ? invite.is_admin : false;
-    const claimed = await db<{ code: string }>`
-      update wt_invites set used_by = ${userId}, used_at = now()
-      where code = ${code} and used_by is null
-      returning code
+    const claimed = await db<{ id: string }>`
+      with claimed as (
+        update wt_invites set used_by = ${userId}, used_at = now()
+        where code = ${code} and used_by is null returning code
+      )
+      insert into wt_users (id, telegram_id, full_name, role, is_admin, is_active)
+      select ${userId}, ${context.telegramId}, ${name}, ${invite.role}, ${isAdmin}, true from claimed
+      returning id
     `;
     if (!claimed[0]) throw new Error("Приглашение уже использовано");
-    await db`
-      insert into wt_users (id, full_name, role, is_admin, is_active)
-      values (${userId}, ${name}, ${invite.role}, ${isAdmin}, true)
-    `;
     await audit(db, userId, "join", "user", userId, null, { role: invite.role, isAdmin }, code);
-    return ensureUser(db, userId);
+    return ensureUser(db, context);
   });
 
 export const startShift = createServerFn({ method: "POST" })

@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { env } from "@/lib/env.server";
 
 export type TelegramUser = {
@@ -50,6 +50,27 @@ export function verifyInitData(initData: string, token = botToken()): TelegramUs
   } catch {
     return null;
   }
+}
+
+export function verifyBrowserLogin(data: string, token = botToken()): TelegramUser | null {
+  if (!token || !data || data.length > 3500) return null;
+  const fields = new URLSearchParams(data);
+  const hash = fields.get("hash");
+  if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
+  if (new Set(fields.keys()).size !== fields.size) return null;
+  fields.delete("hash");
+  fields.sort();
+  const entries = [...fields];
+  if (entries.some(([k, v]) => !/^[a-z_]+$/.test(k) || /[\r\n]/.test(v))) return null;
+  const check = entries.map(([k, v]) => `${k}=${v}`).join("\n");
+  const secret = createHash("sha256").update(token).digest();
+  const digest = createHmac("sha256", secret).update(check).digest();
+  if (!timingSafeEqual(digest, Buffer.from(hash, "hex"))) return null;
+  const age = Date.now() / 1000 - Number(fields.get("auth_date"));
+  const id = Number(fields.get("id"));
+  if (!Number.isFinite(age) || age < -60 || age > MAX_AUTH_AGE_SEC ||
+      !Number.isSafeInteger(id) || id <= 0) return null;
+  return { id, first_name: fields.get("first_name") ?? "", last_name: fields.get("last_name") ?? "" };
 }
 
 type SendOpts = {
@@ -162,20 +183,20 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
   `;
   const webappUrl = settings[0]?.value?.trim() ?? "";
   const user = rows[0];
-  if (!user || !user.is_active) {
+  if (user && !user.is_active) {
     await sendTelegramMessage(String(chatId), {
-      text: `WorkTime\n\nВас ещё не добавили или доступ отключён.\nВаш Telegram ID: ${from.id}\nПередайте его администратору.`,
+      text: `WorkTime\n\nДоступ отключён.\nВаш Telegram ID: ${from.id}\nПередайте его администратору.`,
     });
     return Response.json({ ok: true });
   }
-  const buttonText = user.is_admin
+  const buttonText = user?.is_admin
     ? "ПАНЕЛЬ УПРАВЛЕНИЯ"
-    : user.role === "developer"
+    : user?.role === "developer"
       ? "WORKTIME CONTROL"
       : "ОТКРЫТЬ WORKTIME";
-  const greeting = user.is_admin
+  const greeting = !user ? "Откройте приложение, чтобы войти по приглашению." : user.is_admin
     ? `${user.full_name}, откройте панель управления.`
-    : user.role === "developer"
+    : user?.role === "developer"
       ? `${user.full_name}, откройте панель системы.`
       : `${user.full_name}, откройте смену.`;
   if (!webappUrl) {

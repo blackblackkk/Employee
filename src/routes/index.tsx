@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { GROK_PROVIDERS, authEnabled, signIn } from "@/lib/auth/client";
-import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import { telegramInitData, telegramReady } from "@/lib/worktime/haptic";
+import { browserLoginState, finishBrowserLogin } from "@/lib/worktime/login";
 import { getHome, redeemInvite } from "@/lib/worktime/api";
 import type { HomeReady, HomeState } from "@/lib/worktime/types";
 import { AdminApp } from "@/components/worktime/admin";
@@ -12,30 +12,50 @@ import { ActionButton, Banner, BootSkeleton, Field, errText } from "@/components
 export const Route = createFileRoute("/")({ component: Home });
 
 function Home() {
-  const { user, isPending } = useCurrentUserState();
-  if (isPending) return <BootSkeleton />;
-  if (authEnabled && !user) return <SignedOut />;
-  return <Workspace />;
-}
+  const [ready, setReady] = useState(false);
+  const [bot, setBot] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const widget = useRef<HTMLDivElement>(null);
 
-function SignedOut() {
+  useEffect(() => {
+    if (telegramInitData()) {
+      telegramReady();
+      setReady(true);
+      return;
+    }
+    void browserLoginState().then(({ signedIn, bot }) => {
+      setReady(signedIn);
+      setBot(bot);
+    }).catch((e: unknown) => setError(errText(e)));
+  }, []);
+
+  useEffect(() => {
+    if (!widget.current || !bot || ready) return;
+    const host = widget.current;
+    const client = window as Window & { worktimeTelegramLogin?: (user: Record<string, string>) => void };
+    client.worktimeTelegramLogin = (user) => {
+      void finishBrowserLogin({ data: new URLSearchParams(user).toString() })
+        .then(() => setReady(true)).catch((e: unknown) => setError(errText(e)));
+    };
+    const script = document.createElement("script");
+    script.src = "https://telegram.org/js/telegram-widget.js?22";
+    script.dataset.telegramLogin = bot;
+    script.dataset.size = "large";
+    script.dataset.lang = "ru";
+    script.dataset.onauth = "worktimeTelegramLogin(user)";
+    script.onerror = () => setError("Не удалось загрузить кнопку Telegram. Обновите страницу.");
+    host.appendChild(script);
+    return () => { delete client.worktimeTelegramLogin; host.replaceChildren(); };
+  }, [bot, ready]);
+
+  if (ready) return <Workspace />;
+  if (bot === null && !error) return <BootSkeleton />;
   return (
-    <main className="safe-top mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-6">
-      <p className="text-xs font-semibold tracking-widest text-muted">WORKTIME</p>
-      <h1 className="mt-4 text-3xl font-semibold">Учёт смен</h1>
-      <p className="mt-2 text-muted">Войдите, чтобы начать или закрыть свою смену.</p>
-      <div className="mt-8 space-y-3">
-        {GROK_PROVIDERS.map((provider) => (
-          <button
-            key={provider.providerId}
-            type="button"
-            className="press h-14 w-full rounded-2xl bg-fg text-base font-semibold text-surface"
-            onClick={() => signIn(provider.providerId, { callbackURL: "/" })}
-          >
-            Войти через {provider.label}
-          </button>
-        ))}
-      </div>
+    <main className="safe-top mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-4 px-6">
+      <h1 className="text-3xl font-semibold">Вход в WorkTime</h1>
+      <p className="text-muted">{bot ? "Войдите с аккаунтом Telegram, который используете для работы." : "Откройте WorkTime из Telegram-бота вашей команды."}</p>
+      <div ref={widget} />
+      {error && <Banner>{error}</Banner>}
     </main>
   );
 }

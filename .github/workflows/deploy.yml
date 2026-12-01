@@ -1,0 +1,51 @@
+name: Publish WorkTime
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worktime-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Publish to Vercel
+        shell: bash
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_USERNAME: ${{ secrets.TELEGRAM_BOT_USERNAME }}
+          TELEGRAM_BOOTSTRAP_ID: ${{ secrets.TELEGRAM_BOOTSTRAP_ID }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          for name in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID DATABASE_URL TELEGRAM_BOT_TOKEN TELEGRAM_BOT_USERNAME; do
+            if [[ -z "${!name}" ]]; then echo "::error::Missing GitHub secret $name"; exit 1; fi
+          done
+          args=()
+          for name in DATABASE_URL TELEGRAM_BOT_TOKEN TELEGRAM_BOT_USERNAME TELEGRAM_BOOTSTRAP_ID TELEGRAM_WEBHOOK_SECRET CRON_SECRET; do
+            if [[ -n "${!name}" ]]; then args+=(--env "$name=${!name}"); fi
+          done
+          npm run db:migrate
+          npx --yes vercel@68.0.0 deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN" "${args[@]}"
