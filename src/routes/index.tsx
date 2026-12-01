@@ -142,18 +142,18 @@ function Workspace() {
     />
   );
   return (
-    <>
+    <div className="flex min-h-0 flex-col" style={{ minHeight: "var(--tg-viewport-stable-height, 100dvh)" }}>
       {canSwitch && (
-        <div className="mx-auto w-full max-w-md px-6 pt-3 pb-2">
+        <div className="safe-top mx-auto w-full max-w-md shrink-0 px-4 pb-2">
           <p className="mb-2 text-xs font-semibold text-muted">Режим разработчика · интерфейс</p>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-3 gap-1">
             {(["developer", "admin", "employee"] as const).map((item) => (
               <button
                 key={item}
                 type="button"
                 disabled={item === "admin" && !ready.canAdmin}
                 aria-pressed={mode === item}
-                className={`rounded-xl border px-3 py-2 text-sm ${mode === item ? "border-accent bg-accent text-accent-ink" : "border-line text-muted"} disabled:opacity-40`}
+                className={`rounded-xl border px-1 py-2 text-xs ${mode === item ? "border-accent bg-accent text-accent-ink" : "border-line text-muted"} disabled:opacity-40`}
                 onClick={() => {
                   setMode(item);
                   setView(item === "admin" ? "admin" : item === "developer" ? "system" : "clock");
@@ -166,7 +166,7 @@ function Workspace() {
           {!ready.canAdmin && <p className="mt-2 text-xs text-muted">Для режима администратора требуется отдельный доступ.</p>}
         </div>
       )}
-      {content}
-    </>
+      <div className="flex min-h-0 flex-1 flex-col [&>main]:min-h-0 [&>main]:flex-1">{content}</div>
+    </div>
   );
 }
