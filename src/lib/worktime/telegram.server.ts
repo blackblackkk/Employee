@@ -1,0 +1,198 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { env } from "@/lib/env.server";
+
+export type TelegramUser = {
+  id: number;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+};
+
+const MAX_AUTH_AGE_SEC = 60 * 60 * 24;
+
+export function botToken(): string | undefined {
+  return env("TELEGRAM_BOT_TOKEN");
+}
+
+export function webhookSecret(): string | undefined {
+  return env("TELEGRAM_WEBHOOK_SECRET");
+}
+
+export function cronSecret(): string | undefined {
+  return env("CRON_SECRET");
+}
+
+export function verifyInitData(initData: string, token = botToken()): TelegramUser | null {
+  if (!token || !initData) return null;
+  const params = new URLSearchParams(initData);
+  const hash = params.get("hash");
+  if (!hash) return null;
+  params.delete("hash");
+  const dataCheck = [...params.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+  const secret = createHmac("sha256", "WebAppData").update(token).digest();
+  const digest = createHmac("sha256", secret).update(dataCheck).digest("hex");
+  const left = Buffer.from(digest);
+  const right = Buffer.from(hash);
+  if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
+  const authDate = Number(params.get("auth_date") ?? "0");
+  if (!Number.isFinite(authDate) || Math.abs(Date.now() / 1000 - authDate) > MAX_AUTH_AGE_SEC) {
+    return null;
+  }
+  const raw = params.get("user");
+  if (!raw) return null;
+  try {
+    const user = JSON.parse(raw) as TelegramUser;
+    if (!user || typeof user.id !== "number") return null;
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+type SendOpts = {
+  text: string;
+  button?: { text: string; url: string };
+};
+
+export async function sendTelegramMessage(chatId: string, opts: SendOpts): Promise<string | null> {
+  const token = botToken();
+  if (!token) return "Токен бота не задан";
+  const body: Record<string, unknown> = {
+    chat_id: chatId,
+    text: opts.text,
+  };
+  if (opts.button) {
+    body.reply_markup = {
+      inline_keyboard: [[{ text: opts.button.text, web_app: { url: opts.button.url } }]],
+    };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = (await res.json()) as { ok?: boolean; description?: string };
+    if (!json.ok) return json.description ?? "Telegram отклонил сообщение";
+    return null;
+  } catch {
+    return "Не удалось связаться с Telegram";
+  }
+}
+
+export async function registerWebhook(webappUrl: string): Promise<string | null> {
+  const token = botToken();
+  const secret = webhookSecret();
+  if (!token) return "Задайте секрет TELEGRAM_BOT_TOKEN на сервере";
+  if (!secret) return "Задайте секрет TELEGRAM_WEBHOOK_SECRET на сервере";
+  let origin: string;
+  try {
+    const url = new URL(webappUrl);
+    if (url.protocol !== "https:") return "Адрес Mini App должен начинаться с https://";
+    origin = url.origin;
+  } catch {
+    return "Некорректный адрес Mini App";
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        url: `${origin}/api/telegram/webhook`,
+        secret_token: secret,
+        allowed_updates: ["message"],
+      }),
+    });
+    const json = (await res.json()) as { ok?: boolean; description?: string };
+    if (!json.ok) return json.description ?? "Telegram не принял webhook";
+    return null;
+  } catch {
+    return "Не удалось связаться с Telegram";
+  }
+}
+
+type Update = {
+  message?: {
+    text?: string;
+    from?: TelegramUser;
+    chat?: { id: number };
+  };
+};
+
+export async function handleTelegramUpdate(request: Request): Promise<Response> {
+  const secret = webhookSecret();
+  if (!secret) {
+    return Response.json({ ok: false, error: "webhook secret is not configured" }, { status: 503 });
+  }
+  const header = request.headers.get("x-telegram-bot-api-secret-token");
+  if (header !== secret) {
+    return Response.json({ ok: false }, { status: 401 });
+  }
+  let update: Update;
+  try {
+    update = (await request.json()) as Update;
+  } catch {
+    return Response.json({ ok: false }, { status: 400 });
+  }
+  const message = update.message;
+  const text = message?.text?.trim() ?? "";
+  const from = message?.from;
+  const chatId = message?.chat?.id;
+  if (!from || !chatId || !text.startsWith("/start")) {
+    return Response.json({ ok: true });
+  }
+  const { getSql } = await import("@/lib/db");
+  const sql = await getSql();
+  const rows = await sql<{
+    full_name: string;
+    role: string;
+    is_admin: boolean;
+    is_active: boolean;
+  }>`
+    select full_name, role, is_admin, is_active
+    from wt_users
+    where telegram_id = ${String(from.id)}
+    limit 1
+  `;
+  const settings = await sql<{ value: string }>`
+    select value from wt_settings where key = 'webapp_url' limit 1
+  `;
+  const webappUrl = settings[0]?.value?.trim() ?? "";
+  const user = rows[0];
+  if (!user || !user.is_active) {
+    await sendTelegramMessage(String(chatId), {
+      text: `WorkTime\n\nВас ещё не добавили или доступ отключён.\nВаш Telegram ID: ${from.id}\nПередайте его администратору.`,
+    });
+    return Response.json({ ok: true });
+  }
+  const buttonText = user.is_admin
+    ? "ПАНЕЛЬ УПРАВЛЕНИЯ"
+    : user.role === "developer"
+      ? "WORKTIME CONTROL"
+      : "ОТКРЫТЬ WORKTIME";
+  const greeting = user.is_admin
+    ? `${user.full_name}, откройте панель управления.`
+    : user.role === "developer"
+      ? `${user.full_name}, откройте панель системы.`
+      : `${user.full_name}, откройте смену.`;
+  if (!webappUrl) {
+    await sendTelegramMessage(String(chatId), {
+      text: `WorkTime\n\n${greeting}\nАдрес Mini App ещё не указан в настройках.`,
+    });
+    return Response.json({ ok: true });
+  }
+  const error = await sendTelegramMessage(String(chatId), {
+    text: `WorkTime\n\n${greeting}`,
+    button: { text: buttonText, url: webappUrl },
+  });
+  if (error) {
+    await sql`
+      insert into wt_logs (id, level, message)
+      values (${crypto.randomUUID()}, 'error', ${`/start: ${error}`})
+    `;
+  }
+  return Response.json({ ok: true });
+}
