@@ -115,11 +115,11 @@ export function EmployeeApp({
   }
 
   return (
-    <main className="safe-top mx-auto flex min-h-dvh w-full max-w-md flex-col px-6 pb-8">
+    <main className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col px-6 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
       <p className="text-xs font-semibold tracking-widest text-muted">WORKTIME</p>
       {phase === "done" && done ? (
         <section className="rise flex flex-1 flex-col">
-          <div className="mt-16 flex flex-1 flex-col items-center text-center">
+          <div className="mt-6 flex flex-1 flex-col items-center text-center">
             <span className="grid h-16 w-16 place-items-center rounded-full bg-accent text-2xl font-semibold text-accent-ink">
               ✓
             </span>
@@ -187,7 +187,7 @@ export function EmployeeApp({
         </section>
       ) : (
         <section className="rise flex flex-1 flex-col">
-          <h1 className="mt-6 text-3xl font-semibold leading-tight">
+          <h1 className="mt-3 text-2xl font-semibold leading-tight">
             Добро пожаловать,
             <br />
             {home.user.fullName}
@@ -201,14 +201,14 @@ export function EmployeeApp({
             </ActionButton>
             <p className="mt-4 text-center text-sm text-muted">После нажатия начнётся учёт рабочего времени.</p>
           </div>
-          <p className="mt-8 flex items-center justify-center gap-2 text-sm text-muted">
+          <p className="mt-3 flex items-center justify-center gap-2 text-sm text-muted">
             <span className="h-2.5 w-2.5 rounded-full bg-line" />
             Сейчас не работаете
           </p>
         </section>
       )}
       {phase === "main" && (onAdmin || onSystem) ? (
-        <div className="mt-6 flex justify-center gap-4 text-sm">
+        <div className="mt-3 flex justify-center gap-4 text-sm">
           {onAdmin ? (
             <button type="button" className="press text-muted" onClick={onAdmin}>
               Панель управления
