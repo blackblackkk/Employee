@@ -181,7 +181,7 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
   const settings = await sql<{ value: string }>`
     select value from wt_settings where key = 'webapp_url' limit 1
   `;
-  const webappUrl = settings[0]?.value?.trim() ?? "";
+  const webappUrl = settings[0]?.value?.trim() || "https://employee-worktime.onrender.com";
   const user = rows[0];
   if (user && !user.is_active) {
     await sendTelegramMessage(String(chatId), {
@@ -206,7 +206,7 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
     return Response.json({ ok: true });
   }
   const error = await sendTelegramMessage(String(chatId), {
-    text: `WorkTime\n\n${greeting}`,
+    text: `👋 Добро пожаловать в WORKTIME!\n\nWORKTIME — система учёта рабочего времени нашей команды.\n\nВ приложении вы можете:\n• Начинать и завершать рабочие смены.\n• Отслеживать рабочее время.\n• Отмечать выполнение отчётов.\n\n${greeting}\nЕсли у вас нет доступа, обратитесь к администратору.`,
     button: { text: buttonText, url: webappUrl },
   });
   if (error) {
