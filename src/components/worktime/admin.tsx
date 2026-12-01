@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   addPerson,
+  listAccessRequests,
+  decideAccess,
   correctShift,
   exportReport,
   getOverview,
@@ -189,6 +191,7 @@ function PeopleTab() {
   return (
     <section>
       <h1 className="text-3xl font-semibold">Сотрудники</h1>
+      <AccessRequests onChanged={() => void load()} />
       <Field className="mt-4" placeholder="Поиск по имени" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void load(); }} />
       <div className="mt-3 flex gap-2 overflow-x-auto">
         {(
@@ -501,4 +504,30 @@ function ReportsTab() {
       ) : null}
     </section>
   );
+}
+
+function AccessRequests({onChanged}:{onChanged:()=>void}) {
+  const [rows,setRows] = useState<{telegram_id:string;full_name:string}[]>([]);
+  const [error,setError] = useState("");
+  const [busy,setBusy] = useState(false);
+  async function load() {
+    try { setRows(await listAccessRequests()); setError(""); } catch(e) {setError(errText(e));}
+  }
+  useEffect(() => {void load(); const timer = window.setInterval(() => void load(),15000); return () => window.clearInterval(timer);},[]);
+  async function decide(telegramId:string,decision:"employee"|"admin"|"reject") {
+    if(busy) return;
+    setBusy(true);
+    try {await decideAccess({data:{telegramId,decision}}); await load(); onChanged();} catch(e) {setError(errText(e));} finally {setBusy(false);}
+  }
+  return <section className="mt-4 space-y-3">
+    <h2 className="font-semibold">Заявки на доступ · {rows.length}</h2>
+    {error && <Banner>{error}</Banner>}
+    {rows.length === 0 && <p className="text-sm text-muted">Новых заявок нет.</p>}
+    {rows.map(row => <div key={row.telegram_id} className="space-y-2 rounded-2xl border border-line bg-surface p-3">
+      <p className="font-medium">{row.full_name}</p><p className="text-sm text-muted">Telegram ID: {row.telegram_id}</p>
+      <ActionButton tone="go" disabled={busy} onClick={() => void decide(row.telegram_id,"employee")}>Принять как сотрудника</ActionButton>
+      <ActionButton tone="dark" disabled={busy} onClick={() => void decide(row.telegram_id,"admin")}>Принять как администратора</ActionButton>
+      <ActionButton tone="ghost" disabled={busy} onClick={() => void decide(row.telegram_id,"reject")}>Отклонить</ActionButton>
+    </div>)}
+  </section>;
 }
