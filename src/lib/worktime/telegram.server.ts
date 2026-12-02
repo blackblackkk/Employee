@@ -178,9 +178,14 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
   const [setting] = await sql<{value:string}>`select value from wt_settings where key='webapp_url'`;
   const url = setting?.value?.trim() || "https://employee-worktime.onrender.com";
   const active = async () => user?.is_active ? (await sql<{id:string;seconds:number}>`select id,greatest(0,floor(extract(epoch from (now()-started_at))))::int as seconds from wt_shifts where user_id=${user.id} and status='active' limit 1`)[0] : undefined;
+  let accessStatus = "";
   let notice = "";
   let closing = false;
   try {
+    if (!user && !cb) {
+      const {submitAccessRequest} = await import("./api");
+      accessStatus = await submitAccessRequest(String(from.id), [from.first_name,from.last_name].filter(Boolean).join(" ").trim().slice(0,80) || "Сотрудник");
+    }
     if (cb) {
       await telegram("answerCallbackQuery",{callback_query_id:cb.id});
       if (user?.is_active) {
@@ -202,7 +207,7 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
       }
     }
     const shift = await active();
-    const text = !user ? "WORKTIME\n\nЗапросите доступ в приложении." : !user.is_active ? "WORKTIME\n\nДоступ отключён." : `WORKTIME\n\n${user.full_name}\n\n${shift ? "🟢 Смена активна" : "⚪ Сейчас не работаете"}\n\nВремя на смене: ${formatDuration(shift?.seconds ?? 0)}${notice ? "\n\n"+notice : ""}${closing && shift ? "\n\nПодтвердите, что написали отчёт, и отметьте пункт «Поплакал»." : ""}`;
+    const text = !user ? (accessStatus === "rejected" ? "WORKTIME\n\nЗаявка отклонена. Обратитесь к администратору." : "WORKTIME\n\nЗаявка на вступление отправлена администратору. Ожидайте назначения роли.") : !user.is_active ? "WORKTIME\n\nДоступ отключён." : `WORKTIME\n\n${user.full_name}\n\n${shift ? "🟢 Смена активна" : "⚪ Сейчас не работаете"}\n\nВремя на смене: ${formatDuration(shift?.seconds ?? 0)}${notice ? "\n\n"+notice : ""}${closing && shift ? "\n\nПодтвердите, что написали отчёт, и отметьте пункт «Поплакал»." : ""}`;
     const keyboard: Record<string,unknown>[][] = [];
     if (user?.is_active) {
       if (closing && shift) {
