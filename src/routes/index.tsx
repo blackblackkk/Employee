@@ -80,6 +80,21 @@ function Workspace() {
     void load();
   }, [load]);
 
+  const needsAccess = state?.kind === "needs_invite";
+  useEffect(() => {
+    if (!needsAccess) return;
+    let cancelled = false;
+    async function check() {
+      try {
+        const status = await requestAccess();
+        if (!cancelled) { setRequestStatus(status); if (status === "approved") await load(); }
+      } catch (reason) { if (!cancelled) setError(errText(reason)); }
+    }
+    void check();
+    const timer = window.setInterval(() => void check(), 10000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [needsAccess, load]);
+
   if (error && !state) {
     return (
       <main className="safe-top mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-6">
@@ -102,7 +117,7 @@ function Workspace() {
       <main className="safe-top mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6">
         <p className="text-xs font-semibold tracking-widest text-muted">WORKTIME</p>
         <h1 className="mt-4 text-3xl font-semibold">Доступ к WORKTIME</h1>
-        <p className="mt-2 text-muted">{requestStatus === "pending" ? "Заявка отправлена. Ожидайте подтверждения администратора." : requestStatus === "rejected" ? "Заявка отклонена. Обратитесь к администратору." : "Запросите доступ к рабочему пространству."}</p>
+        <p className="mt-2 text-muted">{requestStatus === "pending" ? "Заявка отправлена. Ожидайте подтверждения администратора." : requestStatus === "rejected" ? "Заявка отклонена. Обратитесь к администратору." : "Отправляем заявку администратору…"}</p>
         {error && <Banner>{error}</Banner>}
         <ActionButton tone="go" className="mt-4" onClick={() => void requestAccess().then((status) => { setRequestStatus(status); return load(); }).catch((reason: unknown) => setError(errText(reason)))}>
           {requestStatus ? "Проверить статус" : "Запросить доступ"}
