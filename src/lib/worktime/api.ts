@@ -1127,3 +1127,42 @@ export async function runShiftReminders() {
   }
   return {sent};
 }
+
+async function attendanceAtDeadline(db: Awaited<ReturnType<typeof loadDb>>) {
+  const [clock]=await db<{day:string;due:boolean;weekday:boolean}>`select to_char(now() at time zone 'Europe/Moscow','YYYY-MM-DD') as day, (now() at time zone 'Europe/Moscow')::time >= time '13:00' as due, extract(isodow from now() at time zone 'Europe/Moscow') <= 5 as weekday`;
+  const rows=await db<{id:string;full_name:string;started:boolean;started_late:boolean}>`
+    with bounds as (select date_trunc('day',now() at time zone 'Europe/Moscow') at time zone 'Europe/Moscow' as day_start, (date_trunc('day',now() at time zone 'Europe/Moscow')+interval '13 hours') at time zone 'Europe/Moscow' as deadline)
+    select u.id,u.full_name,
+    exists(select 1 from wt_shifts s where s.user_id=u.id and s.started_at<=b.deadline and (s.started_at>=b.day_start or s.finished_at>=b.day_start or s.status='active')) as started,
+    exists(select 1 from wt_shifts s where s.user_id=u.id and s.started_at>b.deadline and s.started_at<=now()) as started_late
+    from wt_users u cross join bounds b where u.is_active and u.role='employee' order by u.full_name
+  `;
+  return { ...clock, rows };
+}
+export const getAttendanceDeadline=createServerFn({method:"GET"})
+  .middleware([worktimeMiddleware])
+  .handler(async ({context})=>{
+    const db=await loadDb();
+    assertAdmin(await requireRow(db,context.userId));
+    return attendanceAtDeadline(db);
+  });
+export async function runAttendanceReport() {
+  const db=await loadDb();
+  const report=await attendanceAtDeadline(db);
+  if(!report.weekday || !report.due) return {sent:0};
+  const [clock]=await db<{minute:number}>`select (extract(hour from now() at time zone 'Europe/Moscow')*60+extract(minute from now() at time zone 'Europe/Moscow'))::int as minute`;
+  if(clock.minute>=790) return {sent:0};
+  const yes=report.rows.filter(r=>r.started), no=report.rows.filter(r=>!r.started);
+  const message=["WORKTIME — отчёт на 13:00 МСК",report.day,"","🟢 Начали смену: "+yes.length,...yes.map(r=>"• "+r.full_name),"","🔴 Не начали смену: "+no.length,...no.map(r=>"• "+r.full_name),"","Всего сотрудников: "+report.rows.length].join("\n");
+  const admins=await db<{id:string;telegram_id:string}>`select id,telegram_id from wt_users where is_active and (is_admin or role='admin') and telegram_id is not null`;
+  const {sendTelegramMessage}=await import("./telegram.server");
+  let sent=0;
+  for(const admin of admins){
+    const key=`attendance-report:${report.day}:${admin.id}`;
+    const claim=await db`insert into wt_settings(key,value) values (${key},'1') on conflict do nothing returning key`;
+    if(!claim.length) continue;
+    const error=await sendTelegramMessage(admin.telegram_id,{text:message});
+    if(error){await db`delete from wt_settings where key=${key}`;await logLine(db,"warn","Отчёт посещаемости: "+error);}else sent++;
+  }
+  return {sent};
+}
