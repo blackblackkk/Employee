@@ -181,37 +181,57 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
   let accessStatus = "";
   let notice = "";
   let closing = false;
+  let flags = 0;
   try {
     if (!user && !cb) {
       const {submitAccessRequest} = await import("./api");
       accessStatus = await submitAccessRequest(String(from.id), [from.first_name,from.last_name].filter(Boolean).join(" ").trim().slice(0,80) || "Сотрудник");
     }
     if (cb) {
-      await telegram("answerCallbackQuery",{callback_query_id:cb.id});
+      await telegram("answerCallbackQuery",{callback_query_id:cb.id}).catch(() => undefined);
       if (user?.is_active) {
         const action = cb.data ?? "";
         const shift = await active();
-        const {startShiftForUser,finishShiftForUser} = await import("./api");
+
         if (action === "wt:start") {
+          const {startShiftForUser} = await import("./api");
           await startShiftForUser(user.id);
         } else if (action === "wt:close" && shift) {
           closing = true;
-        } else if (action.startsWith("wt:end:")) {
-          const [, , id, cried] = action.split(":");
-          if (shift?.id !== id || !["0","1"].includes(cried)) notice = "Смена уже закрыта или изменилась.";
+        } else if (action.startsWith("wt:check:") || action.startsWith("wt:done:")) {
+          const [, kind, id, raw] = action.split(":");
+          if (!shift || shift.id !== id || !/^[0-3]$/.test(raw)) notice = "Смена уже закрыта или изменилась.";
           else {
-            const result = await finishShiftForUser(user.id,{shiftId:id,reportWritten:true,cried:cried==="1"});
-            notice = "Смена завершена. Рабочее время: " + formatDuration(result.shift.durationSeconds ?? 0);
+            flags = Number(raw);
+            closing = true;
+            if (kind === "done") {
+              if (!(flags & 1)) notice = "Сначала отметьте, что написали отчёт.";
+              else {
+                const {finishShiftForUser} = await import("./api");
+                const result = await finishShiftForUser(user.id,{shiftId:id,reportWritten:true,cried:Boolean(flags & 2)});
+                closing = false;
+                notice = "Смена завершена. Рабочее время: " + formatDuration(result.shift.durationSeconds ?? 0);
+              }
+            }
           }
         }
       }
+    }
+    if (!cb) {
+      const error = await registerWebhook(url);
+      if (error) await sql`insert into wt_logs (id,level,message) values (${crypto.randomUUID()},'warn',${"Webhook: "+error})`;
     }
     const shift = await active();
     const text = !user ? (accessStatus === "rejected" ? "WORKTIME\n\nЗаявка отклонена. Обратитесь к администратору." : "WORKTIME\n\nЗаявка на вступление отправлена администратору. Ожидайте назначения роли.") : !user.is_active ? "WORKTIME\n\nДоступ отключён." : `WORKTIME\n\n${user.full_name}\n\n${shift ? "🟢 Смена активна" : "⚪ Сейчас не работаете"}\n\nВремя на смене: ${formatDuration(shift?.seconds ?? 0)}${notice ? "\n\n"+notice : ""}${closing && shift ? "\n\nПодтвердите, что написали отчёт, и отметьте пункт «Поплакал»." : ""}`;
     const keyboard: Record<string,unknown>[][] = [];
     if (user?.is_active) {
       if (closing && shift) {
-        keyboard.push([{text:"Отчёт написан · Поплакал: нет",callback_data:`wt:end:${shift.id}:0`}],[{text:"Отчёт написан · Поплакал: да",callback_data:`wt:end:${shift.id}:1`}],[{text:"Отмена",callback_data:"wt:refresh"}]);
+        keyboard.push(
+          [{text:(flags & 1 ? "☑️" : "⬜") + " Написал отчёт (обязательно)",callback_data:`wt:check:${shift.id}:${flags ^ 1}`}],
+          [{text:(flags & 2 ? "☑️" : "⬜") + " Поплакал",callback_data:`wt:check:${shift.id}:${flags ^ 2}`}],
+          [{text:flags & 1 ? "⏹ Закрыть смену" : "🔒 Закрыть смену",callback_data:`wt:done:${shift.id}:${flags}`}],
+          [{text:"Отмена",callback_data:"wt:refresh"}]
+        );
       } else {
         keyboard.push([{text:shift?"⏹ Завершить смену":"▶️ Начать смену",callback_data:shift?"wt:close":"wt:start"}],[{text:"🔄 Обновить статус",callback_data:"wt:refresh"}]);
       }
