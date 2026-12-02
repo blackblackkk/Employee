@@ -1107,3 +1107,23 @@ export const decideAccess = createServerFn({method:"POST"})
     if (error) await logLine(db,"warn","Уведомление о решении: "+error);
     return {ok:true};
   });
+
+export async function runShiftReminders() {
+  const db=await loadDb();
+  const [clock]=await db<{day:string;dow:number;minute:number}>`select to_char(now() at time zone 'Europe/Moscow','YYYY-MM-DD') as day, extract(isodow from now() at time zone 'Europe/Moscow')::int as dow, (extract(hour from now() at time zone 'Europe/Moscow')*60+extract(minute from now() at time zone 'Europe/Moscow'))::int as minute`;
+  if (!clock || clock.dow>5 || !((clock.minute>=770 && clock.minute<780)||(clock.minute>=780 && clock.minute<790))) return {sent:0};
+  const late=clock.minute>=780;
+  const cfg=await settingsOf(db);
+  const media=cfg.late_media ? JSON.parse(cfg.late_media) as {id:string;kind:string}:null;
+  const {sendTelegramMessage,sendLateMedia}=await import("./telegram.server");
+  const users=await db<{id:string;telegram_id:string}>`select u.id,u.telegram_id from wt_users u where u.is_active and u.role='employee' and u.telegram_id is not null and not exists(select 1 from wt_shifts s where s.user_id=u.id and (s.status='active' or (s.started_at at time zone 'Europe/Moscow')::date=(now() at time zone 'Europe/Moscow')::date))`;
+  let sent=0;
+  for(const user of users) {
+    const key=`shift-reminder:${clock.day}:${late?"late":"early"}:${user.id}`;
+    const claim=await db`insert into wt_settings(key,value) values (${key},'1') on conflict do nothing returning key`;
+    if(!claim.length) continue;
+    const error=late && media ? await sendLateMedia(user.telegram_id,media):await sendTelegramMessage(user.telegram_id,{text:late?"Смена ещё не начата. Пожалуйста, начните смену.":"Напоминание WORKTIME: до 13:00 необходимо начать рабочую смену."});
+    if(error){await db`delete from wt_settings where key=${key}`;await logLine(db,"warn","Напоминание: "+error);}else sent++;
+  }
+  return {sent};
+}
