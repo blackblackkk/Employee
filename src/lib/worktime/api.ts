@@ -358,11 +358,8 @@ export const redeemInvite = createServerFn({ method: "POST" })
     return ensureUser(db, context);
   });
 
-export const startShift = createServerFn({ method: "POST" })
-  .middleware([worktimeMiddleware])
-  .handler(async ({ context }): Promise<{ shift: Shift; serverNow: string; created: boolean }> => {
+export async function startShiftForUser(userId: string): Promise<{ shift: Shift; serverNow: string; created: boolean }> {
     const db = await loadDb();
-    const userId = (context as { userId: string }).userId;
     const user = await requireRow(db, userId);
     const current = await activeShift(db, userId);
     if (current) return { shift: current, serverNow: await serverNow(db), created: false };
@@ -387,7 +384,10 @@ export const startShift = createServerFn({ method: "POST" })
       await notify(db, "start", user, shift.startedAt);
     }
     return { shift, serverNow: await serverNow(db), created };
-  });
+}
+export const startShift = createServerFn({ method: "POST" })
+  .middleware([worktimeMiddleware])
+  .handler(async ({ context }) => startShiftForUser(context.userId));
 
 const finishSchema = z.object({
   shiftId: z.string().min(1),
@@ -395,13 +395,9 @@ const finishSchema = z.object({
   cried: z.boolean(),
 });
 
-export const finishShift = createServerFn({ method: "POST" })
-  .middleware([worktimeMiddleware])
-  .validator(parse(finishSchema))
-  .handler(async ({ data, context }): Promise<{ shift: Shift; serverNow: string }> => {
+export async function finishShiftForUser(userId: string, data: z.infer<typeof finishSchema>): Promise<{ shift: Shift; serverNow: string }> {
     if (!data.reportWritten) throw new Error("Сначала отметьте, что написали отчёт.");
     const db = await loadDb();
-    const userId = (context as { userId: string }).userId;
     const user = await requireRow(db, userId);
     const closed = await db.query<ShiftRow>(
       `with closed as (
@@ -445,7 +441,11 @@ export const finishShift = createServerFn({ method: "POST" })
     );
     await notify(db, "end", user, shift.finishedAt ?? shift.startedAt, extra);
     return { shift, serverNow: await serverNow(db) };
-  });
+}
+export const finishShift = createServerFn({ method: "POST" })
+  .middleware([worktimeMiddleware])
+  .validator(parse(finishSchema))
+  .handler(async ({ data, context }) => finishShiftForUser(context.userId, data));
 
 export const getOverview = createServerFn({ method: "GET" })
   .middleware([worktimeMiddleware])
