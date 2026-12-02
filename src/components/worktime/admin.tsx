@@ -6,6 +6,7 @@ import {
   correctShift,
   exportReport,
   getOverview,
+  getAttendanceDeadline,
   getReport,
   getShiftAudits,
   listPeople,
@@ -116,6 +117,7 @@ function OverviewTab() {
             <Stat label="Закрыли" value={String(data.finishedToday)} />
             <Stat label="Часы" value={formatHours(data.secondsToday)} />
           </div>
+          <AttendanceDeadline />
           <h2 className="mt-8 text-lg font-semibold">Активные смены</h2>
           {data.active.length === 0 ? <p className="mt-3 text-sm text-muted">Никто не работает.</p> : null}
           <ul className="mt-3 space-y-3">
@@ -536,5 +538,27 @@ function AccessRequests({onChanged}:{onChanged:()=>void}) {
       <ActionButton tone="dark" disabled={busy} onClick={() => void decide(row.telegram_id,"admin")}>Принять как администратора</ActionButton>
       <ActionButton tone="ghost" disabled={busy} onClick={() => void decide(row.telegram_id,"reject")}>Отклонить</ActionButton>
     </div>)}
+  </section>;
+}
+
+function AttendanceDeadline() {
+  const [data,setData]=useState<Awaited<ReturnType<typeof getAttendanceDeadline>>|null>(null);
+  const [error,setError]=useState("");
+  useEffect(()=>{
+    let stopped=false;
+    const load=()=>void getAttendanceDeadline().then(r=>{if(!stopped){setData(r);setError("");}}).catch(e=>{if(!stopped)setError(errText(e));});
+    load();const timer=window.setInterval(load,30000);
+    return ()=>{stopped=true;window.clearInterval(timer);};
+  },[]);
+  if(error)return <div className="mt-4"><Banner>{error}</Banner></div>;
+  if(!data)return null;
+  const late=data.rows.filter(r=>!r.started);
+  return <section className="mt-6 rounded-2xl border border-line bg-surface p-4">
+    <h2 className="text-lg font-semibold">Посещаемость · 13:00 МСК</h2>
+    {!data.weekday?<p className="mt-2 text-muted">Выходной день</p>:!data.due?<p className="mt-2 text-muted">Контроль начала смены в 13:00</p>:<>
+      <p className="mt-3 font-semibold text-accent">Начали вовремя: {data.rows.length-late.length}</p>
+      <p className="mt-2 font-semibold text-danger">Не начали к 13:00: {late.length}</p>
+      {late.length===0?<p className="mt-2 text-sm text-muted">Все сотрудники начали смену вовремя.</p>:<ul className="mt-2 space-y-2">{late.map(r=><li key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line p-3"><span>{r.full_name}</span><span className="text-sm text-danger">{r.started_late?"Начал с опозданием":"Не начал"}</span></li>)}</ul>}
+    </>}
   </section>;
 }
