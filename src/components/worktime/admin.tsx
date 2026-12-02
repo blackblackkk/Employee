@@ -40,22 +40,22 @@ export function AdminApp({ onClock, onSystem }: { onClock: () => void; onSystem?
   const [tab, setTab] = useState<Tab>("overview");
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col">
-      <div className="safe-top flex-1 px-5 pb-28">
+      <div className="safe-top flex-1 px-5 pb-44">
         {tab === "overview" ? <OverviewTab /> : null}
         {tab === "people" ? <PeopleTab /> : null}
         {tab === "shifts" ? <ShiftsTab /> : null}
         {tab === "reports" ? <ReportsTab /> : null}
       </div>
-      <nav className="dock fixed inset-x-0 bottom-0 border-t border-line bg-surface">
-        <div className="mx-auto grid max-w-3xl grid-cols-4">
+      <nav className="dock fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface shadow-[0_-8px_24px_rgba(0,0,0,0.08)]">
+        <div className="mx-auto grid max-w-3xl grid-cols-4 gap-1 px-2 pt-2">
           <TabButton active={tab === "overview"} onClick={() => setTab("overview")}>Обзор</TabButton>
           <TabButton active={tab === "people"} onClick={() => setTab("people")}>Сотрудники</TabButton>
           <TabButton active={tab === "shifts"} onClick={() => setTab("shifts")}>Смены</TabButton>
           <TabButton active={tab === "reports"} onClick={() => setTab("reports")}>Отчёты</TabButton>
         </div>
-        <div className="mx-auto flex max-w-3xl justify-center gap-5 px-5 pb-1 text-sm text-muted">
-          <button type="button" className="press" onClick={onClock}>Моя смена</button>
-          {onSystem ? <button type="button" className="press" onClick={onSystem}>Система</button> : null}
+        <div className="mx-auto flex max-w-3xl justify-center gap-2 px-3 pt-2 pb-1 text-sm">
+          <button type="button" className="press min-h-11 flex-1 rounded-xl border border-line bg-soft px-3 font-semibold" onClick={onClock}>Моя смена</button>
+          {onSystem ? <button type="button" className="press min-h-11 flex-1 rounded-xl border border-line bg-soft px-3 font-semibold" onClick={onSystem}>Система</button> : null}
         </div>
       </nav>
     </div>
@@ -63,9 +63,16 @@ export function AdminApp({ onClock, onSystem }: { onClock: () => void; onSystem?
 }
 
 function TabButton({ active, children, onClick }: { active: boolean; children: string; onClick: () => void }) {
+  const paths: Record<string, string> = {
+    "Обзор": "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+    "Сотрудники": "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M22 21v-2a4 4 0 0 0-3-4 M16 3a4 4 0 0 1 0 8",
+    "Смены": "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20 M12 6v6l4 2",
+    "Отчёты": "M4 20V10 M10 20V4 M16 20v-7 M22 20H2",
+  };
   return (
-    <button type="button" onClick={onClick} className={`press h-12 text-sm ${active ? "font-semibold text-fg" : "text-muted"}`}>
-      {children}
+    <button type="button" aria-pressed={active} onClick={onClick} className={`press flex min-h-[68px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 text-[11px] font-semibold sm:text-sm ${active ? "bg-accent text-accent-ink" : "bg-soft text-fg"}`}>
+      <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[children] ?? paths["Обзор"]} /></svg>
+      <span>{children}</span>
     </button>
   );
 }
