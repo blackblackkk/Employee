@@ -124,7 +124,7 @@ export async function registerWebhook(webappUrl: string): Promise<string | null>
       body: JSON.stringify({
         url: `${origin}/api/telegram/webhook`,
         secret_token: secret,
-        allowed_updates: ["message"],
+        allowed_updates: ["message", "callback_query"],
       }),
     });
     const json = (await res.json()) as { ok?: boolean; description?: string };
@@ -136,6 +136,7 @@ export async function registerWebhook(webappUrl: string): Promise<string | null>
 }
 
 type Update = {
+  callback_query?: { id: string; from: TelegramUser; data?: string; message?: { message_id: number; chat: { id: number; type?: string } } };
   message?: {
     text?: string;
     from?: TelegramUser;
@@ -158,58 +159,66 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
   } catch {
     return Response.json({ ok: false }, { status: 400 });
   }
+  const cb = update.callback_query;
   const message = update.message;
-  const text = message?.text?.trim() ?? "";
-  const from = message?.from;
-  const chatId = message?.chat?.id;
-  if (!from || !chatId || !/^\/start(?:@\w+)?(?:\s|$)/.test(text) || message?.chat?.type !== "private") {
-    return Response.json({ ok: true });
+  const from = cb?.from ?? message?.from;
+  const chat = cb?.message?.chat ?? message?.chat;
+  if (!from || !chat || chat.type !== "private" || chat.id !== from.id) return Response.json({ok:true});
+  if (!cb && !/^\/start(?:@\w+)?(?:\s|$)/.test(message?.text?.trim() ?? "")) return Response.json({ok:true});
+  const token = botToken();
+  if (!token) return Response.json({ok:false},{status:503});
+  async function telegram(method:string, body:Record<string,unknown>) {
+    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    const result = await res.json() as {ok?:boolean;description?:string};
+    if (!result.ok && !result.description?.includes("message is not modified")) throw new Error(result.description ?? "Telegram error");
   }
-  const { getSql } = await import("@/lib/db");
+  const {getSql} = await import("@/lib/db");
   const sql = await getSql();
-  const rows = await sql<{
-    id: string;
-    full_name: string;
-    role: string;
-    is_admin: boolean;
-    is_active: boolean;
-  }>`
-    select id, full_name, role, is_admin, is_active
-    from wt_users
-    where telegram_id = ${String(from.id)}
-    limit 1
-  `;
-  const settings = await sql<{ value: string }>`
-    select value from wt_settings where key = 'webapp_url' limit 1
-  `;
-  const webappUrl = settings[0]?.value?.trim() || "https://employee-worktime.onrender.com";
-  const user = rows[0];
-  if (user && !user.is_active) {
-    await sendTelegramMessage(String(chatId), {
-      text: `WorkTime\n\nДоступ отключён.\nВаш Telegram ID: ${from.id}\nПередайте его администратору.`,
-    });
-    return Response.json({ ok: true });
+  const [user] = await sql<{id:string;full_name:string;is_active:boolean}>`select id,full_name,is_active from wt_users where telegram_id=${String(from.id)} limit 1`;
+  const [setting] = await sql<{value:string}>`select value from wt_settings where key='webapp_url'`;
+  const url = setting?.value?.trim() || "https://employee-worktime.onrender.com";
+  const active = async () => user?.is_active ? (await sql<{id:string;seconds:number}>`select id,greatest(0,floor(extract(epoch from (now()-started_at))))::int as seconds from wt_shifts where user_id=${user.id} and status='active' limit 1`)[0] : undefined;
+  let notice = "";
+  let closing = false;
+  try {
+    if (cb) {
+      await telegram("answerCallbackQuery",{callback_query_id:cb.id});
+      if (user?.is_active) {
+        const action = cb.data ?? "";
+        const shift = await active();
+        const {startShiftForUser,finishShiftForUser} = await import("./api");
+        if (action === "wt:start") {
+          await startShiftForUser(user.id);
+        } else if (action === "wt:close" && shift) {
+          closing = true;
+        } else if (action.startsWith("wt:end:")) {
+          const [, , id, cried] = action.split(":");
+          if (shift?.id !== id || !["0","1"].includes(cried)) notice = "Смена уже закрыта или изменилась.";
+          else {
+            const result = await finishShiftForUser(user.id,{shiftId:id,reportWritten:true,cried:cried==="1"});
+            notice = "Смена завершена. Рабочее время: " + formatDuration(result.shift.durationSeconds ?? 0);
+          }
+        }
+      }
+    }
+    const shift = await active();
+    const text = !user ? "WORKTIME\n\nЗапросите доступ в приложении." : !user.is_active ? "WORKTIME\n\nДоступ отключён." : `WORKTIME\n\n${user.full_name}\n\n${shift ? "🟢 Смена активна" : "⚪ Сейчас не работаете"}\n\nВремя на смене: ${formatDuration(shift?.seconds ?? 0)}${notice ? "\n\n"+notice : ""}${closing && shift ? "\n\nПодтвердите, что написали отчёт, и отметьте пункт «Поплакал»." : ""}`;
+    const keyboard: Record<string,unknown>[][] = [];
+    if (user?.is_active) {
+      if (closing && shift) {
+        keyboard.push([{text:"Отчёт написан · Поплакал: нет",callback_data:`wt:end:${shift.id}:0`}],[{text:"Отчёт написан · Поплакал: да",callback_data:`wt:end:${shift.id}:1`}],[{text:"Отмена",callback_data:"wt:refresh"}]);
+      } else {
+        keyboard.push([{text:shift?"⏹ Завершить смену":"▶️ Начать смену",callback_data:shift?"wt:close":"wt:start"}],[{text:"🔄 Обновить статус",callback_data:"wt:refresh"}]);
+      }
+    }
+    keyboard.push([{text:"Открыть WORKTIME",web_app:{url}}]);
+    await telegram(cb?"editMessageText":"sendMessage",{chat_id:chat.id,...(cb?{message_id:cb.message?.message_id}:{}),text,reply_markup:{inline_keyboard:keyboard}});
+  } catch(e) {
+    await sql`insert into wt_logs (id,level,message) values (${crypto.randomUUID()},'error',${"Telegram: "+(e instanceof Error?e.message:"unknown")})`;
+    await sendTelegramMessage(String(chat.id),{text:"Не удалось выполнить действие. Отправьте /start для проверки статуса."});
   }
-  const shifts = user ? await sql<{ started_at: string; seconds: number }>`
-    select started_at, greatest(0, floor(extract(epoch from (now() - started_at))))::int as seconds
-    from wt_shifts where user_id = ${user.id} and status = 'active' limit 1
-  ` : [];
-  const shift = shifts[0];
-  const seconds = Number(shift?.seconds ?? 0);
-  const duration = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-    .map((part) => String(part).padStart(2, "0")).join(":");
-  const greeting = user
-    ? `WORKTIME\n\n${user.full_name}\n\n${shift ? "🟢 Смена активна" : "⚪ Сейчас не работаете"}\n\nВремя на смене: ${duration}\n\n${shift ? "Откройте смену для завершения и отметки отчёта." : "Ваша смена ещё не началась."}\nСтатус на момент отправки. Для обновления — /start.`
-    : "WORKTIME\n\nДобро пожаловать! Откройте приложение для входа в команду.";
-  const error = await sendTelegramMessage(String(chatId), {
-    text: greeting,
-    button: { text: !user ? "ВОЙТИ В WORKTIME" : shift ? "ЗАВЕРШИТЬ СМЕНУ" : "НАЧАТЬ СМЕНУ", url: webappUrl },
-  });
-  if (error) {
-    await sql`
-      insert into wt_logs (id, level, message)
-      values (${crypto.randomUUID()}, 'error', ${`/start: ${error}`})
-    `;
-  }
-  return Response.json({ ok: true });
+  return Response.json({ok:true});
+}
+function formatDuration(seconds:number) {
+  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,"0")).join(":");
 }
