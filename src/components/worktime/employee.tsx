@@ -208,15 +208,17 @@ export function EmployeeApp({
         </section>
       )}
       {phase === "main" && (onAdmin || onSystem) ? (
-        <div className="mt-3 flex justify-center gap-4 text-sm">
+        <div className="mt-4 grid gap-2 border-t border-line pt-3">
           {onAdmin ? (
-            <button type="button" className="press text-muted" onClick={onAdmin}>
-              Панель управления
+            <button type="button" className="press flex min-h-14 w-full items-center gap-3 rounded-2xl bg-fg px-4 text-left text-sm font-semibold text-surface" onClick={onAdmin}>
+              <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              <span className="flex-1">Панель управления</span><span aria-hidden="true">›</span>
             </button>
           ) : null}
           {onSystem ? (
-            <button type="button" className="press text-muted" onClick={onSystem}>
-              Система
+            <button type="button" className="press flex min-h-14 w-full items-center gap-3 rounded-2xl border border-line bg-surface px-4 text-left text-sm font-semibold text-fg" onClick={onSystem}>
+              <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3"/></svg>
+              <span className="flex-1">Система</span><span aria-hidden="true">›</span>
             </button>
           ) : null}
         </div>
