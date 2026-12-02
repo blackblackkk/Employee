@@ -139,6 +139,9 @@ type Update = {
   callback_query?: { id: string; from: TelegramUser; data?: string; message?: { message_id: number; chat: { id: number; type?: string } } };
   message?: {
     text?: string;
+    caption?: string;
+    animation?: {file_id:string};
+    video?: {file_id:string};
     from?: TelegramUser;
     chat?: { id: number; type?: string };
   };
@@ -164,6 +167,17 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
   const from = cb?.from ?? message?.from;
   const chat = cb?.message?.chat ?? message?.chat;
   if (!from || !chat || chat.type !== "private" || chat.id !== from.id) return Response.json({ok:true});
+  if (!cb && message?.caption === "/late_gif" && (message.animation || message.video)) {
+    const {getSql} = await import("@/lib/db");
+    const sql = await getSql();
+    const [owner] = await sql`select id from wt_users where telegram_id=${String(from.id)} and role=\'developer\' and is_active`;
+    if (owner) {
+      const file = message.animation ?? message.video;
+      await sql`insert into wt_settings (key,value) values (\'late_media\',${JSON.stringify({id:file?.file_id,kind:message.animation?"animation":"video"})}) on conflict (key) do update set value=excluded.value`;
+      await sendTelegramMessage(String(chat.id),{text:"Видео для опозданий сохранено."});
+    }
+    return Response.json({ok:true});
+  }
   if (!cb && !/^\/start(?:@\w+)?(?:\s|$)/.test(message?.text?.trim() ?? "")) return Response.json({ok:true});
   const token = botToken();
   if (!token) return Response.json({ok:false},{status:503});
@@ -246,4 +260,15 @@ export async function handleTelegramUpdate(request: Request): Promise<Response> 
 }
 function formatDuration(seconds:number) {
   return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,"0")).join(":");
+}
+
+export async function sendLateMedia(chatId:string, media:{id:string;kind:string}) {
+  const token=botToken();
+  if (!token) return "Токен не задан";
+  const kind=media.kind==="animation"?"animation":"video";
+  try {
+    const res=await fetch(`https://api.telegram.org/bot${token}/${kind==="animation"?"sendAnimation":"sendVideo"}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:chatId,[kind]:media.id,caption:"Смена ещё не начата. Пожалуйста, начните смену."})});
+    const result=await res.json() as {ok?:boolean;description?:string};
+    return result.ok?null:result.description??"Ошибка Telegram";
+  } catch {return "Ошибка соединения с Telegram";}
 }
