@@ -1,0 +1,55 @@
+name: worktime
+x-runtime: &runtime
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: "3"}
+services:
+  db:
+    <<: *runtime
+    image: postgres:18-bookworm
+    environment:
+      POSTGRES_USER: worktime
+      POSTGRES_DB: worktime
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set a random hex password}
+    volumes:
+      - data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "worktime", "-d", "worktime"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  app:
+    <<: *runtime
+    profiles: [live]
+    build:
+      context: ../..
+      dockerfile: deploy/timeweb/Dockerfile
+    environment:
+      DATABASE_URL: postgres://worktime:${DB_PASSWORD}@db:5432/worktime
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?}
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:?}
+      TELEGRAM_BOOTSTRAP_ID: ${TELEGRAM_BOOTSTRAP_ID:?}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:?}
+      CRON_SECRET: ${CRON_SECRET:?}
+    ports: ["127.0.0.1:18371:3000"]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(async r=>{if(!r.ok||!(await r.text()).includes('<title>WorkTime</title>'))process.exit(1)})"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+  scheduler:
+    <<: *runtime
+    profiles: [notify]
+    image: node:24-bookworm-slim
+    user: node
+    environment:
+      CRON_SECRET: ${CRON_SECRET:?}
+    volumes: ["./scheduler.mjs:/scheduler.mjs:ro"]
+    command: ["node", "/scheduler.mjs"]
+    depends_on:
+      app: {condition: service_healthy}
+volumes:
+  data:

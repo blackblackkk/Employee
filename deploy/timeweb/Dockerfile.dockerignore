@@ -1,0 +1,11 @@
+**
+!package*.json
+!vite.config.ts
+!tsconfig.json
+!src/**
+!public/**
+!scripts/**
+!server/**
+!migrations/**
+.env*
+**/.env*
