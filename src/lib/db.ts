@@ -37,6 +37,10 @@ export interface Sql {
   ): Promise<T[]>;
 }
 
+interface TransactionalSql extends Sql {
+  transaction<T>(work: (sql: Sql) => Promise<T>): Promise<T>;
+}
+
 /**
  * Init state lives on globalThis as promises: dev HMR creates new instances of
  * this module, and two instances racing module-level state would open a second
@@ -45,7 +49,7 @@ export interface Sql {
  * `getSql()`). A failed init clears its slot so the next call retries.
  */
 const globalRef = globalThis as typeof globalThis & {
-  __pgSqlPromise__?: Promise<Sql>;
+  __pgSqlPromise__?: Promise<TransactionalSql>;
   __pgliteInstance__?: Promise<import("@electric-sql/pglite").PGlite>;
   __pgliteMigrateChain__?: Promise<void>;
 };
@@ -85,7 +89,7 @@ function toSql(run: Run): Sql {
   return sql;
 }
 
-function createNeonSql(): Promise<Sql> {
+function createNeonSql(): Promise<TransactionalSql> {
   globalRef.__pgSqlPromise__ ??= (async () => {
     // Regular Postgres driver: node-postgres (`pg`) — works directly with Neon's
     // pooled endpoint. One pool per process; warm serverless instances reuse it.
@@ -94,10 +98,35 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
     const pool = new Pool({ connectionString: databaseUrl });
-    return toSql(async <T>(text: string, params: unknown[]) => {
-      const res = await pool.query(text, params);
-      return res.rows as T[];
-    });
+    return Object.assign(
+      toSql(async <T>(text: string, params: unknown[]) => {
+        const res = await pool.query(text, params);
+        return res.rows as T[];
+      }),
+      {
+        async transaction<T>(work: (sql: Sql) => Promise<T>): Promise<T> {
+          const client = await pool.connect();
+          let discardConnection = false;
+          try {
+            await client.query("begin");
+            const result = await work(toSql(async <R>(text: string, params: unknown[]) =>
+              (await client.query(text, params)).rows as R[],
+            ));
+            await client.query("commit");
+            return result;
+          } catch (error) {
+            try {
+              await client.query("rollback");
+            } catch {
+              discardConnection = true;
+            }
+            throw error;
+          } finally {
+            client.release(discardConnection);
+          }
+        },
+      },
+    );
   })().catch((err) => {
     globalRef.__pgSqlPromise__ = undefined;
     throw err;
@@ -105,7 +134,7 @@ function createNeonSql(): Promise<Sql> {
   return globalRef.__pgSqlPromise__;
 }
 
-async function createPgliteSql(): Promise<Sql> {
+async function createPgliteSql(): Promise<TransactionalSql> {
   // Embedded Postgres, imported on demand so it never loads on the Neon path.
   // One in-memory instance per process, shared across HMR module instances, so
   // data survives source edits (it resets on dev-server restart).
@@ -161,15 +190,21 @@ async function createPgliteSql(): Promise<Sql> {
   globalRef.__pgliteMigrateChain__ = pass;
   await pass;
 
-  return toSql(async <T>(text: string, params: unknown[]) => {
-    const result = await pg.query<T>(text, params);
-    return result.rows;
-  });
+  return Object.assign(
+    toSql(async <T>(text: string, params: unknown[]) => (await pg.query<T>(text, params)).rows),
+    {
+      transaction<T>(work: (sql: Sql) => Promise<T>): Promise<T> {
+        return pg.transaction((tx) =>
+          work(toSql(async <R>(text: string, params: unknown[]) => (await tx.query<R>(text, params)).rows)),
+        );
+      },
+    },
+  );
 }
 
-let sqlPromise: Promise<Sql> | null = null;
+let sqlPromise: Promise<TransactionalSql> | null = null;
 
-async function createSql(): Promise<Sql> {
+async function createSql(): Promise<TransactionalSql> {
   if (typeof window !== "undefined") {
     throw new Error(
       "@/lib/db is server-only — call getSql() from a createServerFn handler " +
@@ -186,7 +221,7 @@ async function createSql(): Promise<Sql> {
  * Schema comes from `migrations/*.sql`, auto-applied before the first query on
  * both backends — define tables there, never inline in server functions.
  */
-export function getSql(): Promise<Sql> {
+export function getSql(): Promise<TransactionalSql> {
   sqlPromise ??= createSql().catch((err) => {
     sqlPromise = null; // don't memoize failures — let the next call retry
     throw err;

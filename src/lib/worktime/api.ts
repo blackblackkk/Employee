@@ -17,7 +17,7 @@ import type {
   SystemState,
 } from "./types";
 
-type Db = Awaited<ReturnType<typeof loadDb>>;
+type Db = import("@/lib/db").Sql;
 type UserRow = {
   id: string;
   telegram_id: string | null;
@@ -152,11 +152,12 @@ async function audit(
   `;
 }
 
-async function requireRow(db: Db, userId: string): Promise<UserRow> {
-  const rows = await db<UserRow>`
-    select id, telegram_id, full_name, role, is_admin, is_active
-    from wt_users where id = ${userId} limit 1
-  `;
+async function requireRow(db: Db, userId: string, lock = false): Promise<UserRow> {
+  const rows = await db.query<UserRow>(
+    `select id, telegram_id, full_name, role, is_admin, is_active
+     from wt_users where id = $1${lock ? " for update" : ""}`,
+    [userId],
+  );
   const row = rows[0];
   if (!row) throw new Error("Профиль не найден");
   if (!row.is_active) throw new Error("Учётная запись отключена");
@@ -360,30 +361,23 @@ export const redeemInvite = createServerFn({ method: "POST" })
 
 export async function startShiftForUser(userId: string): Promise<{ shift: Shift; serverNow: string; created: boolean }> {
     const db = await loadDb();
-    const user = await requireRow(db, userId);
-    const current = await activeShift(db, userId);
-    if (current) return { shift: current, serverNow: await serverNow(db), created: false };
-    const id = uid();
-    try {
-      await db`
+    const { user, shift, created, serverNow: now } = await db.transaction(async (tx) => {
+      // Deactivation takes the same user-row lock before closing any open shift.
+      const user = await requireRow(tx, userId, true);
+      const current = await activeShift(tx, userId);
+      if (current) return { user, shift: current, serverNow: await serverNow(tx), created: false };
+      const id = uid();
+      await tx`
         insert into wt_shifts (id, user_id, started_at, status)
-        select ${id}, ${userId}, now(), 'active'
-        where not exists (
-          select 1 from wt_shifts where user_id = ${userId} and status = 'active'
-        )
+        values (${id}, ${userId}, now(), 'active')
       `;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!/unique|duplicate|wt_shifts_one_active/i.test(message)) throw error;
-    }
-    const shift = await activeShift(db, userId);
-    if (!shift) throw new Error("Не удалось начать смену. Повторите.");
-    const created = shift.id === id;
-    if (created) {
-      await audit(db, userId, "shift.start", "shift", shift.id, null, { startedAt: shift.startedAt }, null);
-      await notify(db, "start", user, shift.startedAt);
-    }
-    return { shift, serverNow: await serverNow(db), created };
+      const shift = await activeShift(tx, userId);
+      if (!shift) throw new Error("Не удалось начать смену. Повторите.");
+      await audit(tx, userId, "shift.start", "shift", shift.id, null, { startedAt: shift.startedAt }, null);
+      return { user, shift, serverNow: await serverNow(tx), created: true };
+    });
+    if (created) await notify(db, "start", user, shift.startedAt);
+    return { shift, serverNow: now, created };
 }
 export const startShift = createServerFn({ method: "POST" })
   .middleware([worktimeMiddleware])
@@ -611,52 +605,69 @@ export const updatePerson = createServerFn({ method: "POST" })
   .validator(parse(updateSchema))
   .handler(async ({ data, context }): Promise<{ ok: true }> => {
     const db = await loadDb();
-    const actor = await requireRow(db, (context as { userId: string }).userId);
-    assertManager(actor);
-    const targets = await db<UserRow>`
-      select id, telegram_id, full_name, role, is_admin, is_active from wt_users where id = ${data.userId} limit 1
-    `;
-    const target = targets[0];
-    if (!target) throw new Error("Сотрудник не найден");
-    const self = actor.id === target.id;
-    if (self && (data.role || data.isActive !== undefined || data.grantAdmin !== undefined)) {
-      throw new Error("Нельзя изменить собственные права");
-    }
-    if (!self && actor.role !== "developer" && (target.role === "developer" || (data.role && data.role !== "employee"))) {
-      throw new Error("Назначать роли может только разработчик");
-    }
-    const nextRole = data.role ?? target.role;
-    const nextAdmin =
-      nextRole === "admin" ? true : nextRole === "employee" ? false : (data.grantAdmin ?? Boolean(target.is_admin));
-    const nextActive = data.isActive ?? Boolean(target.is_active);
-    const nextName = data.fullName?.trim() || target.full_name;
-    if (target.role === "developer" && (nextRole !== "developer" || !nextActive)) {
-      const left = await db<{ n: number }>`
-        select count(*)::int as n from wt_users
-        where role = 'developer' and is_active and id <> ${target.id}
+    return db.transaction(async (tx) => {
+      const actor = await requireRow(tx, (context as { userId: string }).userId);
+      assertManager(actor);
+      const targets = await tx<UserRow>`
+        select id, telegram_id, full_name, role, is_admin, is_active from wt_users where id = ${data.userId} for update
       `;
-      if (Number(left[0]?.n ?? 0) === 0) throw new Error("Нельзя убрать последнего разработчика");
-    }
-    if (!nextActive) {
-      const open = await activeShift(db, target.id);
-      if (open) throw new Error("Сначала закройте активную смену через корректировку");
-    }
-    await db`
-      update wt_users
-      set full_name = ${nextName}, role = ${nextRole}, is_admin = ${nextAdmin}, is_active = ${nextActive}, updated_at = now()
-      where id = ${target.id}
-    `;
-    await audit(
-      db,
-      actor.id,
-      "user.update",
-      "user",
-      target.id,
-      { fullName: target.full_name, role: target.role, isAdmin: target.is_admin, isActive: target.is_active },
-      { fullName: nextName, role: nextRole, isAdmin: nextAdmin, isActive: nextActive },
-      null,
-    );
-    return { ok: true };
+      const target = targets[0];
+      if (!target) throw new Error("Сотрудник не найден");
+      const self = actor.id === target.id;
+      if (self && (data.role || data.isActive !== undefined || data.grantAdmin !== undefined)) {
+        throw new Error("Нельзя изменить собственные права");
+      }
+      if (!self && actor.role !== "developer" && (target.role === "developer" || (data.role && data.role !== "employee"))) {
+        throw new Error("Назначать роли может только разработчик");
+      }
+      const nextRole = data.role ?? target.role;
+      const nextAdmin =
+        nextRole === "admin" ? true : nextRole === "employee" ? false : (data.grantAdmin ?? Boolean(target.is_admin));
+      const nextActive = data.isActive ?? Boolean(target.is_active);
+      const nextName = data.fullName?.trim() || target.full_name;
+      if (target.role === "developer" && (nextRole !== "developer" || !nextActive)) {
+        const left = await tx<{ n: number }>`
+          select count(*)::int as n from wt_users
+          where role = 'developer' and is_active and id <> ${target.id}
+        `;
+        if (Number(left[0]?.n ?? 0) === 0) throw new Error("Нельзя убрать последнего разработчика");
+      }
+      if (!nextActive) {
+        const closed = await tx<{ id: string; started_at: unknown; finished_at: unknown; duration_seconds: number }>`
+          update wt_shifts
+          set status = 'finished',
+              finished_at = greatest(started_at, statement_timestamp()),
+              duration_seconds = greatest(0, floor(extract(epoch from (statement_timestamp() - started_at)))::int),
+              updated_at = statement_timestamp()
+          where user_id = ${target.id} and status = 'active'
+          returning id, started_at, finished_at, duration_seconds
+        `;
+        for (const shift of closed) {
+          await audit(
+            tx, actor.id, "shift.correct", "shift", shift.id,
+            { status: "active", startedAt: iso(shift.started_at), finishedAt: null, durationSeconds: null },
+            { status: "finished", startedAt: iso(shift.started_at), finishedAt: iso(shift.finished_at), durationSeconds: shift.duration_seconds },
+            "Смена завершена при деактивации сотрудника",
+          );
+        }
+      }
+      await tx`
+        update wt_users
+        set full_name = ${nextName}, role = ${nextRole}, is_admin = ${nextAdmin}, is_active = ${nextActive}, updated_at = now()
+        where id = ${target.id}
+      `;
+      await audit(
+        tx,
+        actor.id,
+        "user.update",
+        "user",
+        target.id,
+        { fullName: target.full_name, role: target.role, isAdmin: target.is_admin, isActive: target.is_active },
+        { fullName: nextName, role: nextRole, isAdmin: nextAdmin, isActive: nextActive },
+        null,
+      );
+      return { ok: true };
+    });
   });
 
 export const listShifts = createServerFn({ method: "POST" })
@@ -765,15 +776,17 @@ export const correctShift = createServerFn({ method: "POST" })
       durationSeconds: current.duration_seconds,
       status: current.status,
     };
-    await db`
+    const corrected = await db<{ id: string }>`
       update wt_shifts
       set started_at = ${started.toISOString()}::timestamptz,
           finished_at = ${finished ? finished.toISOString() : null}::timestamptz,
           duration_seconds = ${duration},
           status = ${status},
           updated_at = now()
-      where id = ${current.id}
+      where id = ${current.id} and status = ${current.status}
+      returning id
     `;
+    if (!corrected[0]) throw new Error("Статус смены изменился. Обновите список смен и повторите.");
     const fresh = await db.query<ShiftRow>(`${SHIFT_SELECT} where s.id = $1 limit 1`, [current.id]);
     const shift = shiftOf(fresh[0]!);
     await audit(

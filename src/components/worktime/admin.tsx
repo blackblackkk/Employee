@@ -283,9 +283,13 @@ function PersonEditor({ person, onClose, onSaved }: { person: Person; onClose: (
   const [grantAdmin, setGrantAdmin] = useState(person.isAdmin);
   const [error, setError] = useState<string | null>(null);
 
-  async function save(isActive = person.isActive) {
+  async function save(isActive?: boolean) {
+    setError(null);
     try {
-      await updatePerson({ data: { userId: person.id, fullName, role, grantAdmin, isActive } });
+      await updatePerson({ data: isActive === undefined
+        ? { userId: person.id, fullName, role, grantAdmin }
+        : { userId: person.id, isActive },
+      });
       haptic("success");
       onSaved();
     } catch (reason) {
@@ -310,6 +314,9 @@ function PersonEditor({ person, onClose, onSaved }: { person: Person; onClose: (
       ) : null}
       {error ? <Banner>{error}</Banner> : null}
       <ActionButton tone="dark" onClick={() => void save()}>Сохранить</ActionButton>
+      {person.isActive && person.activeSeconds != null ? (
+        <p className="text-sm text-muted">При деактивации открытая смена завершится и останется в истории.</p>
+      ) : null}
       <button type="button" className="press h-12 w-full text-sm text-danger" onClick={() => void save(!person.isActive)}>
         {person.isActive ? "Деактивировать" : "Активировать"}
       </button>
